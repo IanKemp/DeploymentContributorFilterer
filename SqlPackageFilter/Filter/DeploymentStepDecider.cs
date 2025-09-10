@@ -1,11 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AgileSqlClub.SqlPackageFilter.DacExtensions;
 using AgileSqlClub.SqlPackageFilter.ReleaseStep;
 using AgileSqlClub.SqlPackageFilter.Rules;
 using Microsoft.SqlServer.Dac.Deployment;
 using Microsoft.SqlServer.Dac.Model;
-using AgileSqlClub.SqlPackageFilter.DacExtensions;
 
 namespace AgileSqlClub.SqlPackageFilter.Filter
 {
@@ -16,6 +16,9 @@ namespace AgileSqlClub.SqlPackageFilter.Filter
             return RemoveCreateElement(step, decider, logSink) ??
                    RemoveDropStep(step, decider, logSink) ??
                    RemoveAlterStep(step, decider, logSink) ??
+                   // because the generated SQL in the system versioning step is also a match for the data loss step, we
+                   // have to ensure the former evaluates before the latter, otherwise the former will never be invoked
+                   RemoveDropSystemVersioningStep(step, decider, logSink) ??
                    RemoveDataLossCheckStep(step, decider, logSink)
                    ;
         }
@@ -33,6 +36,18 @@ namespace AgileSqlClub.SqlPackageFilter.Filter
                 };
             }
             return null;
+        }
+
+        private static DeploymentStepDecision RemoveDropSystemVersioningStep(DeploymentStep step, KeeperDecider decider, Action<string, DisplayMessageLevel> logSink)
+        {
+            if (!(step is SqlDropSystemVersioningStep dropSystemVersioningStep)
+                || !(dropSystemVersioningStep.Next is DropElementStep dropElementStep)) return null;
+
+            logSink(
+                $"    -- {dropElementStep.TargetElement?.Name?.ToString() ?? string.Empty} is being considered for removal of system versioning",
+                DisplayMessageLevel.Info);
+
+            return RemoveDropStep(dropElementStep, decider, logSink);
         }
 
         private static List<string> DroppedObjects = new List<string>();
@@ -90,7 +105,7 @@ namespace AgileSqlClub.SqlPackageFilter.Filter
             }
 
             var shouldRemove = decider.ShouldRemoveFromPlan(sourceElementName ?? new ObjectIdentifier(),
-            createStep.SourceElement?.ObjectType, StepType.Create, null, logSink);
+                createStep.SourceElement?.ObjectType, StepType.Create, null, logSink);
             var objectName = createStep.SourceElement?.Name?.ToString() ?? "";
 
             DeploymentStep replaceDeploymentStep = null;
